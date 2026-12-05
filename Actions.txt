@@ -1,0 +1,46 @@
+The clock time and the LED colors are set over the serial port, not with the buttons. The port is UART4 at 9600 8N1 (PC10 transmit, PC11 receive). The slave address is 1. Each frame starts with a length byte that is not included in the CRC, and the CRC is Modbus CRC-16 (low byte first). The length byte is the index of the CRC’s high byte, so it is one less than the number of bytes on the wire.
+Set the time
+Write holding register 644 with function 0x10. The fields are big-endian 16-bit registers. The year uses both bytes. Month, day, hour, and minute use the low byte only. Seconds is the next byte after the minute, which is the high byte of that last register.
+Register
+What
+644
+Year, for example 2026
+645
+Month in the low byte
+646
+Day in the low byte
+647
+Hour in the low byte, 0–23
+648
+Minute in the low byte
+649
+Seconds in the high byte
+This writes a PCF8563, so the time is kept across power loss. 4 December 2026, 11:30:00, is:
+14 01 10 02 84 00 06 0C 07 EA 00 0C 00 04 00 0B 00 1E 00 05 5E
+Year and month are clamped to 0–99 and 1–12, day to 1–31, hour to 0–23, minute and second to 0–59.
+Set the LED color
+Write register 513 (two registers, function 0x10). The firmware divides each channel by 3, so the brightest value you can send is 255 and the LED only sees 85. Send 3 × desired level.
+The LEDs are driven high-byte first, which is green, red, blue on a WS2812:
+Byte in the register data
+Channel
+Register 513, high byte
+Green × 3
+Register 513, low byte
+Blue × 3
+Register 514, high byte
+ignored
+Register 514, low byte
+Red × 3
+Yellow at level 60 (send 180) is:
+0D 01 10 02 01 00 02 04 B4 00 00 B4 0C 84
+Brightest white (send 255, 255, 255):
+0D 01 10 02 01 00 02 04 FF FF 00 FF 6B 67
+That color is only used in color style 0. At startup the clock is in style 3, which uses the saved per-LED palette instead. A short press of the button on PC6 steps the style 3 → 0 → 1 → 2 → 3. Style 0 is the single color above. Styles 1 and 2 use the per-LED colors. You can also force style 0 by writing 0 to the low byte of register 257:
+0D 01 10 01 01 00 02 04 00 00 00 00 3F F3
+What the buttons do
+A short press is roughly a fifth of a second up to about a second. A longer hold is ignored.
+PC6 short press cycles the four color styles.
+PC7 short press blanks the LEDs, and a second press turns them back on.
+Neither button sets the time.
+Colors that are saved
+Registers 544 through 628 are individual LED colors, each divided by 2 instead of 3, and they are stored in EEPROM from address 64. Those come back after a power cycle. The single color at register 513 is only held in RAM.
