@@ -2,7 +2,7 @@
 
 ## 2026-12-04: protocol recovered from the firmware dump
 
-The firmware in `MagicTime/` gives the UART protocol. Details are in `Actions.txt`. The tool is `magictime.py`, installed on lumicube as `~/bin/magictime` (needs only Python 3 and gatttool). Summary:
+The firmware in `MagicTime/` gives the UART protocol. Details are in `Actions.txt`. The tool is `magictime.py` in this repo (needs only Python 3 and gatttool). On lumicube, `~/bin/magictime.py` is a symlink to the checkout at `~/source/forgejo/magictime_clock`, so updating that checkout deploys it. Summary:
 
 - `ffe9` (handle `0x0013`) → STM32 **UART4**, 9600 8N1. USART1 (PA9/PA10) is only a debug output.
 - Frame: `[len] 01 func addrHi addrLo … crcLo crcHi`. `len` = number of bytes after it. Modbus CRC-16 runs from `01` to just before the CRC. The frame ends when the line goes quiet (about 500 main-loop ticks). **The clock never replies**, so `ffe4` stays silent. That is why every earlier probe looked dead: none had the length byte and a valid CRC.
@@ -10,7 +10,27 @@ The firmware in `MagicTime/` gives the UART protocol. Details are in `Actions.tx
 - Func `0x0F` at address 0, one data byte: bit0 clock, bit1 countdown, bit2 scoreboard, bit3 date/year.
 - Func `0x11`: three LED colours from an index; saves the palette when the index is above 80.
 - **Func `0xAB` writes `MiniSTM32_IAP_START` to EEPROM and jumps to the bootloader. Never send it.** The tool refuses it.
-- First live write: time set 2026-12-04 18:01:11 from lumicube. The face changed from 01:31 to the correct time (18:03 seen at 18:03). **The time command is confirmed.** `color 60 0 0` gave red and `color 0 0 60` gave blue, so the colour layout G,B,x,R is right. Modes confirmed on the face: scoreboard (register 640 high byte = left, low byte = right), countdown (1:30 counted down), date (shows month-day `12 04`, then the year as `00 26` because the firmware keeps only two digits).
+- First live write: time set 2026-12-04 18:01:11 from lumicube. The face changed from 01:31 to the correct time (18:03 seen at 18:03). **The time command is confirmed.** `color 60 0 0` gave red and `color 0 0 60` gave blue, so the colour layout G,B,x,R is right. Per-LED colours (function 0x11, 3 LEDs per 20-byte frame, 84 LEDs, index above 80 saves to EEPROM) use bytes [G, R, x, B] and show **only in style 1** when it is set over Bluetooth. Style 2 and the button load built-in presets over them, and style 3 is animated. A 0.5 s gap between frames works. `magictime random` uses this. Modes confirmed on the face: scoreboard (register 640 high byte = left, low byte = right), countdown (1:30 counted down), date (shows month-day `12 04`, then the year as `00 26` because the firmware keeps only two digits).
+
+## Daily use from lumicube
+
+| Command | Effect |
+| --- | --- |
+| `magictime.py time` | Set the clock to lumicube's local time (kept through power loss) |
+| `magictime.py color R G B` | One colour, levels 0–85, style 0. RAM only |
+| `magictime.py random [level]` | Random colour per LED, saved to EEPROM, style 1 |
+| `magictime.py color auto` | Colour for the time of day from `SCHEDULE` in the script |
+| `magictime.py startup` | Time, `color auto` and clock mode over one connection |
+| `magictime.py mode clock\|date\|score\|countdown`, `score L R`, `countdown M S` | Display modes |
+| `-q`, `--retry N`, `--gap S`, `-n` | Quiet log, retry 30 s apart, pause after each frame, dry run |
+
+`SCHEDULE`: white `40 40 40` from 05:00, random from 08:00, dim blue `0 0 30` from 21:00.
+
+Automation on lumicube (user crontab, log `~/tmp/magictime.log`):
+
+- 02:00 `time`, 05:00 and 21:00 `color auto`, every 10 minutes 08:00–20:50 `color auto` (random). That is about 78 EEPROM saves a day, against a rating of about a million writes.
+- At boot, root runs `~/bin/handler.reboot`, which runs `magictime.py --retry 20 startup` in the background when `~/bin/magictime.py` exists. Its log lines are tagged `boot`.
+- Lumicube cannot push to GitHub (no GitHub key or cached login). Push from the laptop.
 
 Working file for the next session. The wooden face is a MagicTime (Indiegogo, Hongtao Liu, 2016): 86 RGB LEDs, clock / date / scoreboard / countdown, colors set from a phone app. The board under it is an STM32F103RCT6 plus a stock RF-star CC2541 module. Notes 01–07 are one growing document; 07 is the superset and 04b equals 05. This file replaces them for deciding what to do next.
 
