@@ -19,13 +19,17 @@ Usage examples:
     magictime.py color auto           # colour for the time of day, from SCHEDULE below
     magictime.py startup              # time + auto colour + clock mode, one connection
     magictime.py --retry 5 startup    # keep trying (30 s apart) if the clock is not reachable
-    magictime.py style 3              # colour style 0-3 (3 = saved per-LED palette)
+    magictime.py style 1              # colour style 0-3: 0 single colour, 1 per-LED colours,
+                                      # 2 built-in multicolour (overwrites per-LED), 3 animated
+    magictime.py random               # random colour per LED (level 60), saved, style 1
+    magictime.py random 30            # same, dimmer
+    magictime.py leds 60 0 0          # every LED's saved colour the same (test the per-LED path)
     magictime.py mode clock           # clock | countdown | score | date
     magictime.py score 3 1            # left 3, right 1; switches to scoreboard
     magictime.py countdown 5 0        # 5 min 0 s, starts in countdown mode
     magictime.py raw 0D01100201...    # send a frame you built yourself (length byte included)
 """
-import argparse, datetime, re, subprocess, sys, threading, time
+import argparse, colorsys, datetime, random, re, subprocess, sys, threading, time
 
 ADDR = "98:7B:F3:52:66:4C"
 UART_HANDLE = 0x0013          # ffe9, write to STM32
@@ -33,12 +37,16 @@ CHUNK = 20                    # max bytes per BLE write
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RETRY_GAP = 30                # seconds between whole attempts with --retry
 
-# Colour by time of day for "color auto": (hour, minute, (R, G, B)), levels 0-85.
+# Colour by time of day for "color auto" and "startup": (hour, minute, colour), where colour is
+# (R, G, B) with levels 0-85, or "random" for a random colour per LED (see RANDOM_LEVEL).
 # Each entry applies from its start time until the next entry's start time (wrapping at midnight).
+# Cron re-rolls the random colours every 10 minutes during the "random" period.
 SCHEDULE = [
     (5, 0, (40, 40, 40)),     # basic white from 05:00
+    (8, 0, "random"),         # random colours from 08:00
     (21, 0, (0, 0, 30)),      # dimmed blue from 21:00
 ]
+RANDOM_LEVEL = 60             # brightness for scheduled random colours, 1-85
 
 
 def scheduled_color(now=None):
@@ -88,6 +96,48 @@ def cmd_time(dt):
 def cmd_color(r, g, b):
     # Register 513-514. Firmware divides each byte by 3. Layout: [G, B, x, R].
     return write_regs(513, [g * 3, b * 3, 0, r * 3])
+
+
+LED_COUNT = 84                # per-LED colours (the 2 colon LEDs follow the style colour)
+
+
+def cmd_leds(start, colors):
+    # Function 0x11 at register 544 + first LED index; 3 LEDs per frame so it fits one 20-byte BLE write.
+    # Per LED 4 bytes [G, R, x, B] (checked on the face); the firmware halves each byte. A frame whose first index is above 80
+    # also saves the whole set to EEPROM, so it survives a power cut.
+    reg = 544 + start
+    body = [1, 0x11, reg >> 8, reg & 0xFF, 0]
+    for r, g, b in colors:
+        body += [g * 2, r * 2, 0, b * 2]
+    return frame(body)
+
+
+def leds_frames(colors):
+    """84 (R, G, B) tuples, levels 0-85 -> 28 frames, last one saves to EEPROM."""
+    return [cmd_leds(i, colors[i:i + 3]) for i in range(0, LED_COUNT, 3)]
+
+
+def random_colors(level=60, seed=None):
+    """One reasonably random, clearly coloured LED each: random hue, fairly saturated, near the given level."""
+    rng = random.Random(seed)
+    out = []
+    for _ in range(LED_COUNT):
+        r, g, b = colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.65, 1.0), rng.uniform(0.7, 1.0))
+        out.append(tuple(round(v * level) for v in (r, g, b)))
+    return out
+
+
+def describe(spec):
+    return spec if spec == "random" else "%d %d %d" % spec
+
+
+def color_frames(spec):
+    """(R, G, B) -> single colour in style 0; "random" -> random colour per LED in style 1."""
+    if spec == "random":
+        return leds_frames(random_colors(RANDOM_LEVEL)) + [cmd_style(1)]
+    if len(spec) != 3 or not all(0 <= v <= 85 for v in spec):
+        sys.exit("colour levels are 0-85")
+    return [cmd_color(*spec), cmd_style(0)]
 
 
 def cmd_style(n, arg=0):
@@ -142,11 +192,11 @@ class Link:
             time.sleep(1.5)
         return False
 
-    def write_frame(self, data):
+    def write_frame(self, data, gap=1.5):
         for i in range(0, len(data), CHUNK):
             self.send(f"char-write-cmd 0x{UART_HANDLE:04x} {data[i:i + CHUNK].hex()}")
             time.sleep(0.03)
-        time.sleep(1.5)   # let the clock see end-of-frame before anything else is sent
+        time.sleep(gap)   # let the clock see end-of-frame before anything else is sent
 
     def close(self):
         try:
@@ -156,6 +206,7 @@ class Link:
 
 
 def main():
+    sys.stdout.reconfigure(line_buffering=True)   # timely lines in cron logs
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-b", "--addr", default=ADDR)
     ap.add_argument("-n", "--dry-run", action="store_true", help="print frames, do not connect")
@@ -166,6 +217,14 @@ def main():
     c = sub.add_parser("color", help="R G B (0-85 each), or 'auto' for the time-of-day colour")
     c.add_argument("rgb", nargs="+")
     sub.add_parser("startup", help="set time, time-of-day colour and clock mode")
+    ld = sub.add_parser("leds", help="every LED its own colour slot set to R G B (saved), style 1")
+    [ld.add_argument(k, type=int) for k in "rgb"]
+    rn = sub.add_parser("random", help="a random colour for every LED (saved), style 1")
+    rn.add_argument("level", type=int, nargs="?", default=60, help="brightness 1-85 (default 60)")
+    rn.add_argument("--seed", help="repeatable pattern")
+    ap.add_argument("-q", "--quiet", action="store_true", help="do not print each frame (for cron logs)")
+    ap.add_argument("--gap", type=float, default=None,
+                    help="seconds of quiet after each frame (default 0.5 for leds/random, 1.5 otherwise)")
     s = sub.add_parser("style"); s.add_argument("n", type=int, choices=range(4)); s.add_argument("arg", type=int, nargs="?", default=0)
     m = sub.add_parser("mode"); m.add_argument("name", choices=MODES)
     sc = sub.add_parser("score"); sc.add_argument("a", type=int); sc.add_argument("b", type=int)
@@ -183,22 +242,29 @@ def main():
             frames = [now_time]
     elif a.cmd == "color":
         if a.rgb == ["auto"]:
-            rgb = scheduled_color()
-            print("auto colour: %d %d %d" % rgb)
+            spec = scheduled_color()
+            print("auto colour:", describe(spec))
         else:
             try:
-                rgb = tuple(int(v) for v in a.rgb)
+                spec = tuple(int(v) for v in a.rgb)
             except ValueError:
-                rgb = ()
-            if len(rgb) != 3:
+                spec = ()
+            if len(spec) != 3:
                 sys.exit("color takes R G B or 'auto'")
-        if not all(0 <= v <= 85 for v in rgb):
+        frames = color_frames(spec)
+    elif a.cmd == "leds":
+        if not all(0 <= v <= 85 for v in (a.r, a.g, a.b)):
             sys.exit("colour levels are 0-85")
-        frames = [cmd_color(*rgb), cmd_style(0)]
+        frames = leds_frames([(a.r, a.g, a.b)] * LED_COUNT) + [cmd_style(1)]
+    elif a.cmd == "random":
+        if not 1 <= a.level <= 85:
+            sys.exit("level is 1-85")
+        frames = leds_frames(random_colors(a.level, a.seed)) + [cmd_style(1)]
+        print(f"random colours, level {a.level}")
     elif a.cmd == "startup":
-        rgb = scheduled_color()
-        print("startup: time now, colour %d %d %d, clock mode" % rgb)
-        frames = [now_time, cmd_color(*rgb), cmd_style(0), cmd_mode("clock")]
+        spec = scheduled_color()
+        print(f"startup: time now, colour {describe(spec)}, clock mode")
+        frames = [now_time] + color_frames(spec) + [cmd_mode("clock")]
     elif a.cmd == "style":
         frames = [cmd_style(a.n, a.arg)]
     elif a.cmd == "mode":
@@ -213,6 +279,8 @@ def main():
             sys.exit("refusing function 0xAB: it jumps to the bootloader")
         frames = [f]
 
+    if a.gap is None:   # 0.5 s checked on the face for the 28 per-LED frames; 1.5 s for short commands
+        a.gap = 0.5 if len(frames) > 10 else 1.5
     hexs = lambda f: " ".join(f"{b:02X}" for b in f)
     if a.dry_run:
         for f in frames:
@@ -223,10 +291,11 @@ def main():
         if link.connect():
             for f in frames:
                 f = f() if callable(f) else f
-                print(hexs(f), flush=True)
-                link.write_frame(f)
+                if not a.quiet:
+                    print(hexs(f), flush=True)
+                link.write_frame(f, a.gap)
             link.close()
-            print("sent", flush=True)
+            print(f"sent {len(frames)} frame(s)", flush=True)
             return
         link.close()
         if attempt < a.retry:
