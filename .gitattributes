@@ -1,0 +1,11 @@
+# Line endings: LF in every checkout, Windows included, whatever core.autocrlf says.
+# magictime.py runs on Linux (lumicube); a CRLF shebang line breaks it.
+* text=auto eol=lf
+
+# Binary files: never convert or diff as text
+*.pdf  binary
+*.docx binary
+*.jpg  binary
+*.png  binary
+*.zip  binary
+*.bin  binary
