@@ -112,7 +112,8 @@ def cmd_leds(start, colors):
     return frame(body)
 
 
-SAVE_GAP = 10.0   # s; the clock drops frames while it saves the palette (3 s too short, 10 s checked on the face)
+SAVE_GAP = 10.0   # s; the clock drops frames while it saves the palette (3 s too short, 10 s checked on the face).
+                 # Frame lists put the save last, so this pause only guards anything sent after one.
 
 
 def saves_palette(f):
@@ -142,7 +143,7 @@ def describe(spec):
 def color_frames(spec):
     """(R, G, B) -> single colour in style 0; "random" -> random colour per LED in style 1."""
     if spec == "random":
-        return leds_frames(random_colors(RANDOM_LEVEL)) + [cmd_style(1)]
+        return [cmd_style(1)] + leds_frames(random_colors(RANDOM_LEVEL))   # style first: the save is last
     if len(spec) != 3 or not all(0 <= v <= 85 for v in spec):
         sys.exit("colour levels are 0-85")
     return [cmd_color(*spec), cmd_style(0)]
@@ -263,16 +264,16 @@ def main():
     elif a.cmd == "leds":
         if not all(0 <= v <= 85 for v in (a.r, a.g, a.b)):
             sys.exit("colour levels are 0-85")
-        frames = leds_frames([(a.r, a.g, a.b)] * LED_COUNT) + [cmd_style(1)]
+        frames = [cmd_style(1)] + leds_frames([(a.r, a.g, a.b)] * LED_COUNT)
     elif a.cmd == "random":
         if not 1 <= a.level <= 85:
             sys.exit("level is 1-85")
-        frames = leds_frames(random_colors(a.level, a.seed)) + [cmd_style(1)]
+        frames = [cmd_style(1)] + leds_frames(random_colors(a.level, a.seed))
         print(f"random colours, level {a.level}")
     elif a.cmd == "startup":
         spec = scheduled_color()
         print(f"startup: time now, colour {describe(spec)}, clock mode")
-        frames = [now_time] + color_frames(spec) + [cmd_mode("clock")]
+        frames = [now_time, cmd_mode("clock")] + color_frames(spec)   # palette save goes last
     elif a.cmd == "style":
         frames = [cmd_style(a.n, a.arg)]
     elif a.cmd == "mode":
@@ -297,11 +298,12 @@ def main():
     for attempt in range(1, max(1, a.retry) + 1):
         link = Link(a.addr)
         if link.connect():
-            for f in frames:
+            for i, f in enumerate(frames):
                 f = f() if callable(f) else f
                 if not a.quiet:
                     print(hexs(f), flush=True)
-                link.write_frame(f, max(a.gap, SAVE_GAP) if saves_palette(f) else a.gap)
+                more = i < len(frames) - 1
+                link.write_frame(f, max(a.gap, SAVE_GAP) if more and saves_palette(f) else a.gap)
             link.close()
             print(f"sent {len(frames)} frame(s)", flush=True)
             return
