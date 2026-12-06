@@ -112,6 +112,14 @@ def cmd_leds(start, colors):
     return frame(body)
 
 
+SAVE_GAP = 3.0   # s; the clock drops frames while it writes the palette to EEPROM
+
+
+def saves_palette(f):
+    """A per-LED frame starting past LED 80 makes the clock save the palette to EEPROM."""
+    return len(f) > 4 and f[2] == 0x11 and (f[3] << 8 | f[4]) - 544 > 80
+
+
 def leds_frames(colors):
     """84 (R, G, B) tuples, levels 0-85 -> 28 frames, last one saves to EEPROM."""
     return [cmd_leds(i, colors[i:i + 3]) for i in range(0, LED_COUNT, 3)]
@@ -293,7 +301,7 @@ def main():
                 f = f() if callable(f) else f
                 if not a.quiet:
                     print(hexs(f), flush=True)
-                link.write_frame(f, a.gap)
+                link.write_frame(f, max(a.gap, SAVE_GAP) if saves_palette(f) else a.gap)
             link.close()
             print(f"sent {len(frames)} frame(s)", flush=True)
             return
