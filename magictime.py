@@ -112,7 +112,7 @@ def cmd_leds(start, colors):
     return frame(body)
 
 
-SAVE_GAP = 3.0   # s; the clock drops frames while it writes the palette to EEPROM
+SAVE_GAP = 10.0   # s; the clock drops frames while it saves the palette (3 s too short, 10 s checked on the face)
 
 
 def saves_palette(f):
