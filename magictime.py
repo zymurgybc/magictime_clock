@@ -93,9 +93,16 @@ def cmd_time(dt):
     return write_regs(644, d)
 
 
+def even(b):
+    """Blue rounded down to even. The firmware ends each colon update with a raw SPI write of the
+    colour's low 16 bits (blue in the low byte) and the data line stays at its last bit: an odd blue
+    leaves it high, the colon LEDs never see a reset, and the colon stops flashing (seen 2026-12-06)."""
+    return b & ~1
+
+
 def cmd_color(r, g, b):
     # Register 513-514. Firmware divides each byte by 3. Layout: [G, B, x, R].
-    return write_regs(513, [g * 3, b * 3, 0, r * 3])
+    return write_regs(513, [g * 3, even(b) * 3, 0, r * 3])
 
 
 LED_COUNT = 84                # per-LED colours (the 2 colon LEDs follow the style colour)
@@ -157,7 +164,7 @@ def cmd_colon(r, g, b):
     # the per-LED colours in RAM; a 4-byte write leaves those as stale buffer bytes, and the per-LED
     # frames sent afterwards replace any gradient. A 12-byte (two-packet) 514 write was ignored on
     # the face; this 4-byte one lit the colon (2026-12-06).
-    return write_regs(514, [g * 2, b * 2, 0, r * 2])
+    return write_regs(514, [g * 2, even(b) * 2, 0, r * 2])
 
 
 def per_led_frames(colors, colon):
