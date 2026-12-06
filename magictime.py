@@ -126,11 +126,11 @@ def leds_frames(colors):
     return [cmd_leds(i, colors[i:i + 3]) for i in range(0, LED_COUNT, 3)]
 
 
-def random_colors(level=60, seed=None, count=LED_COUNT):
+def random_colors(level=60, seed=None):
     """One reasonably random, clearly coloured LED each: random hue, fairly saturated, near the given level."""
     rng = random.Random(seed)
     out = []
-    for _ in range(count):
+    for _ in range(LED_COUNT):
         r, g, b = colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.65, 1.0), rng.uniform(0.7, 1.0))
         out.append(tuple(round(v * level) for v in (r, g, b)))
     return out
@@ -143,23 +143,10 @@ def describe(spec):
 def color_frames(spec):
     """(R, G, B) -> single colour in style 0; "random" -> random colour per LED in style 1."""
     if spec == "random":
-        c = random_colors(RANDOM_LEVEL, count=LED_COUNT + 1)
-        return per_led_frames(c[:LED_COUNT], c[LED_COUNT])
+        return [cmd_style(1)] + leds_frames(random_colors(RANDOM_LEVEL))   # style first: the save is last
     if len(spec) != 3 or not all(0 <= v <= 85 for v in spec):
         sys.exit("colour levels are 0-85")
     return [cmd_color(*spec), cmd_style(0)]
-
-
-def cmd_colon(r, g, b):
-    # Register 514: colon colour in style 1 (style 0 uses the 513 colour). Firmware halves each byte,
-    # layout [G, B, x, R]. Bytes 9-11 pick a gradient it paints over the per-LED colours in RAM (not
-    # EEPROM); zeros keep it flat, and the per-LED frames sent afterwards replace it anyway.
-    return write_regs(514, [g * 2, b * 2, 0, r * 2] + [0] * 8)
-
-
-def per_led_frames(colors, colon):
-    """Style 1, the colon colour, then the per-LED colours; the EEPROM save is the last frame."""
-    return [cmd_style(1), cmd_colon(*colon)] + leds_frames(colors)
 
 
 def cmd_style(n, arg=0):
@@ -277,12 +264,11 @@ def main():
     elif a.cmd == "leds":
         if not all(0 <= v <= 85 for v in (a.r, a.g, a.b)):
             sys.exit("colour levels are 0-85")
-        frames = per_led_frames([(a.r, a.g, a.b)] * LED_COUNT, (a.r, a.g, a.b))
+        frames = [cmd_style(1)] + leds_frames([(a.r, a.g, a.b)] * LED_COUNT)
     elif a.cmd == "random":
         if not 1 <= a.level <= 85:
             sys.exit("level is 1-85")
-        c = random_colors(a.level, a.seed, count=LED_COUNT + 1)
-        frames = per_led_frames(c[:LED_COUNT], c[LED_COUNT])
+        frames = [cmd_style(1)] + leds_frames(random_colors(a.level, a.seed))
         print(f"random colours, level {a.level}")
     elif a.cmd == "startup":
         spec = scheduled_color()
